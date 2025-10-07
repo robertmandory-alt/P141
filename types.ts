@@ -115,5 +115,5 @@ export interface AuthContextType {
 
     // Performance Data
     loadPerformanceDataForMonth: (year: string, month: string) => Promise<MonthPerformanceData>;
-    savePerformanceDataForMonth: (year: string, month: string, records: PerformanceRecord[], totals: PerformanceTotals[], status: SubmissionStatus) => Promise<boolean>;
+    savePerformanceDataForMonth: (year: string, month: string, records: PerformanceRecord[], totals: PerformanceTotals[], status: SubmissionStatus, submissionBaseIds?: string[]) => Promise<boolean>;
 }

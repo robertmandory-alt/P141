@@ -23,6 +23,9 @@ type EditMode = 'viewing' | 'editing';
 
 interface HistoryState {
     records: PerformanceRecord[];
+    persistedPersonnelIds: string[];
+    removedBaseIds: string[];
+    adminAddedRecordIds: string[];
     timestamp: number;
 }
 
@@ -48,6 +51,10 @@ const PerformanceMonitoringPage: React.FC = () => {
     const [displayMode, setDisplayMode] = useState<DisplayMode>('title-code');
     const [editMode, setEditMode] = useState<EditMode>('viewing');
     const [isDirty, setIsDirty] = useState(false);
+
+    const [persistedPersonnelIds, setPersistedPersonnelIds] = useState<string[]>([]);
+    const [removedBaseIds, setRemovedBaseIds] = useState<Set<string>>(() => new Set());
+    const [adminAddedRecordIds, setAdminAddedRecordIds] = useState<Set<string>>(() => new Set());
     
     // History for undo/redo
     const [history, setHistory] = useState<HistoryState[]>([]);
@@ -73,43 +80,60 @@ const PerformanceMonitoringPage: React.FC = () => {
     const [selectedPersonnelForQuickShift, setSelectedPersonnelForQuickShift] = useState<string>('');
     
     // Add to history when records change
-    const addToHistory = useCallback((records: PerformanceRecord[]) => {
-        const newHistory = history.slice(0, historyIndex + 1);
-        newHistory.push({
-            records: JSON.parse(JSON.stringify(records)),
-            timestamp: Date.now()
-        });
-        setHistory(newHistory);
-        setHistoryIndex(newHistory.length - 1);
-        setIsDirty(true);
-    }, [history, historyIndex]);
+    const addToHistory = useCallback(
+        (
+            records: PerformanceRecord[],
+            options?: {
+                persistedPersonnelIds?: string[];
+                removedBaseIds?: Set<string>;
+                adminAddedRecordIds?: Set<string>;
+            }
+        ) => {
+            const newHistory = history.slice(0, historyIndex + 1);
+            newHistory.push({
+                records: JSON.parse(JSON.stringify(records)),
+                persistedPersonnelIds: options?.persistedPersonnelIds ?? [...persistedPersonnelIds],
+                removedBaseIds: Array.from(options?.removedBaseIds ?? removedBaseIds),
+                adminAddedRecordIds: Array.from(options?.adminAddedRecordIds ?? adminAddedRecordIds),
+                timestamp: Date.now()
+            });
+            setHistory(newHistory);
+            setHistoryIndex(newHistory.length - 1);
+            setIsDirty(true);
+        },
+        [history, historyIndex, persistedPersonnelIds, removedBaseIds, adminAddedRecordIds]
+    );
     
     // Undo/Redo functions
     const handleUndo = useCallback(() => {
         if (historyIndex > 0) {
             const prevIndex = historyIndex - 1;
+            const previousState = history[prevIndex];
             setHistoryIndex(prevIndex);
-            if (gridData) {
-                setGridData({
-                    ...gridData,
-                    records: JSON.parse(JSON.stringify(history[prevIndex].records))
-                });
-            }
+            setGridData(prev => prev ? {
+                ...prev,
+                records: JSON.parse(JSON.stringify(previousState.records))
+            } : prev);
+            setPersistedPersonnelIds([...previousState.persistedPersonnelIds]);
+            setRemovedBaseIds(new Set(previousState.removedBaseIds));
+            setAdminAddedRecordIds(new Set(previousState.adminAddedRecordIds));
         }
-    }, [historyIndex, history, gridData]);
+    }, [historyIndex, history]);
     
     const handleRedo = useCallback(() => {
         if (historyIndex < history.length - 1) {
             const nextIndex = historyIndex + 1;
+            const nextState = history[nextIndex];
             setHistoryIndex(nextIndex);
-            if (gridData) {
-                setGridData({
-                    ...gridData,
-                    records: JSON.parse(JSON.stringify(history[nextIndex].records))
-                });
-            }
+            setGridData(prev => prev ? {
+                ...prev,
+                records: JSON.parse(JSON.stringify(nextState.records))
+            } : prev);
+            setPersistedPersonnelIds([...nextState.persistedPersonnelIds]);
+            setRemovedBaseIds(new Set(nextState.removedBaseIds));
+            setAdminAddedRecordIds(new Set(nextState.adminAddedRecordIds));
         }
-    }, [historyIndex, history, gridData]);
+    }, [historyIndex, history]);
     
     const handleFilterChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
         setFilters(prev => ({ ...prev, [e.target.name]: e.target.value }));
@@ -133,14 +157,23 @@ const PerformanceMonitoringPage: React.FC = () => {
             const submittedRecords = data.records.filter(r => 
                 submittedBaseIds.has(r.submitting_base_id)
             );
+
+            const initialHistoryState: HistoryState = {
+                records: JSON.parse(JSON.stringify(submittedRecords)),
+                persistedPersonnelIds: [],
+                removedBaseIds: [],
+                adminAddedRecordIds: [],
+                timestamp: Date.now()
+            };
         
             setGridData({ records: submittedRecords, submissions: data.submissions });
+            setPersistedPersonnelIds([]);
+            setRemovedBaseIds(new Set());
+            setAdminAddedRecordIds(new Set());
+            setSelectedPersonnel([]);
             
             // Initialize history
-            setHistory([{
-                records: JSON.parse(JSON.stringify(submittedRecords)),
-                timestamp: Date.now()
-            }]);
+            setHistory([initialHistoryState]);
             setHistoryIndex(0);
             setIsDirty(false);
             setEditMode('viewing');
@@ -156,13 +189,14 @@ const PerformanceMonitoringPage: React.FC = () => {
 
     const personnelInGrid = useMemo(() => {
         if (!gridData) return [];
-        const personnelIdsWithData = [...new Set(gridData.records.map(r => r.personnel_id))];
+        const idsWithData = new Set<string>(gridData.records.map(r => r.personnel_id));
+        persistedPersonnelIds.forEach(id => idsWithData.add(id));
         return personnel.filter(p => 
-            personnelIdsWithData.includes(p.id) &&
+            idsWithData.has(p.id) &&
             (filters.employment === 'all' || p.employment_status === filters.employment) &&
             (filters.productivity === 'all' || p.productivity_status === filters.productivity)
         );
-    }, [personnel, gridData, filters.employment, filters.productivity]);
+    }, [personnel, gridData, filters.employment, filters.productivity, persistedPersonnelIds]);
 
     const sortedPersonnel = useMemo(() => {
         let sortableItems = [...personnelInGrid];
@@ -202,6 +236,12 @@ const PerformanceMonitoringPage: React.FC = () => {
         setSelectedPersonnel(e.target.checked ? sortedPersonnel.map(p => p.id) : []);
     };
     
+    useEffect(() => {
+        if (!gridData) return;
+        const validIds = new Set(personnelInGrid.map(p => p.id));
+        setSelectedPersonnel(prev => prev.filter(id => validIds.has(id)));
+    }, [personnelInGrid, gridData]);
+    
     const handleCellClick = (personnelId: string, day: number) => {
         if (editMode === 'editing') {
             setCurrentEditCell({ personnelId, day });
@@ -216,12 +256,34 @@ const PerformanceMonitoringPage: React.FC = () => {
         const confirmDelete = window.confirm('آیا مطمئن هستید که می‌خواهید تمام رکوردهای این پرسنل را حذف کنید؟');
         if (!confirmDelete) return;
         
+        const removedRecords = gridData.records.filter(record => record.personnel_id === personnelId);
         const updatedRecords = gridData.records.filter(record => record.personnel_id !== personnelId);
-        setGridData({ ...gridData, records: updatedRecords });
-        addToHistory(updatedRecords);
+
+        const newPersisted = persistedPersonnelIds.filter(id => id !== personnelId);
+        const newRemovedBaseIds = new Set(removedBaseIds);
+        removedRecords.forEach(record => {
+            if (record.submitting_base_id) {
+                newRemovedBaseIds.add(record.submitting_base_id);
+            }
+        });
+        const newAdminAddedRecordIds = new Set(adminAddedRecordIds);
+        removedRecords.forEach(record => {
+            newAdminAddedRecordIds.delete(record.id);
+        });
         
-        const personnel = personnel.find(p => p.id === personnelId);
-        alert(`تمام رکوردهای ${personnel?.name || 'پرسنل'} حذف شد.`);
+        setGridData({ ...gridData, records: updatedRecords });
+        setPersistedPersonnelIds(newPersisted);
+        setRemovedBaseIds(newRemovedBaseIds);
+        setAdminAddedRecordIds(newAdminAddedRecordIds);
+        setSelectedPersonnel(prev => prev.filter(id => id !== personnelId));
+        addToHistory(updatedRecords, {
+            persistedPersonnelIds: newPersisted,
+            removedBaseIds: newRemovedBaseIds,
+            adminAddedRecordIds: newAdminAddedRecordIds
+        });
+        
+        const personnelInfo = personnel.find(p => p.id === personnelId);
+        alert(`تمام رکوردهای ${personnelInfo?.name || `${personnelInfo?.first_name || ''} ${personnelInfo?.last_name || ''}`.trim() || 'پرسنل'} حذف شد.`);
     };
 
     const handleDeleteAllShifts = (personnelId: string) => {
@@ -230,12 +292,35 @@ const PerformanceMonitoringPage: React.FC = () => {
         const confirmDelete = window.confirm('آیا مطمئن هستید که می‌خواهید تمام شیفت‌های این پرسنل را حذف کنید؟');
         if (!confirmDelete) return;
         
+        const removedRecords = gridData.records.filter(record => record.personnel_id === personnelId);
         const updatedRecords = gridData.records.filter(record => record.personnel_id !== personnelId);
+
+        const newPersisted = persistedPersonnelIds.includes(personnelId)
+            ? persistedPersonnelIds
+            : [...persistedPersonnelIds, personnelId];
+        const newRemovedBaseIds = new Set(removedBaseIds);
+        removedRecords.forEach(record => {
+            if (record.submitting_base_id) {
+                newRemovedBaseIds.add(record.submitting_base_id);
+            }
+        });
+        const newAdminAddedRecordIds = new Set(adminAddedRecordIds);
+        removedRecords.forEach(record => {
+            newAdminAddedRecordIds.delete(record.id);
+        });
+        
         setGridData({ ...gridData, records: updatedRecords });
-        addToHistory(updatedRecords);
+        setPersistedPersonnelIds(newPersisted);
+        setRemovedBaseIds(newRemovedBaseIds);
+        setAdminAddedRecordIds(newAdminAddedRecordIds);
+        addToHistory(updatedRecords, {
+            persistedPersonnelIds: newPersisted,
+            removedBaseIds: newRemovedBaseIds,
+            adminAddedRecordIds: newAdminAddedRecordIds
+        });
         
         const personnelData = personnel.find(p => p.id === personnelId);
-        alert(`تمام شیفت‌های ${personnelData?.name || 'پرسنل'} حذف شد.`);
+        alert(`تمام شیفت‌های ${personnelData?.name || `${personnelData?.first_name || ''} ${personnelData?.last_name || ''}`.trim() || 'پرسنل'} حذف شد.`);
     };
 
     const handleDeleteAdminAddedShifts = (personnelId: string) => {
@@ -243,21 +328,32 @@ const PerformanceMonitoringPage: React.FC = () => {
         
         const confirmDelete = window.confirm('آیا مطمئن هستید که می‌خواهید شیفت‌های اضافه شده توسط ادمین را حذف کنید؟');
         if (!confirmDelete) return;
-        
-        // Assuming admin-added shifts have a specific identifier or are recent additions
-        // For now, we'll consider shifts added by current user's base as admin-added
-        const currentUserBaseId = user?.base_id;
+
+        const adminRecordsForPersonnel = gridData.records.filter(
+            record => record.personnel_id === personnelId && adminAddedRecordIds.has(record.id)
+        );
+
+        if (adminRecordsForPersonnel.length === 0) {
+            alert('هیچ شیفت جدیدی برای حذف یافت نشد.');
+            return;
+        }
         
         const updatedRecords = gridData.records.filter(record => 
-            record.personnel_id !== personnelId || 
-            record.submitting_base_id !== currentUserBaseId
+            !(record.personnel_id === personnelId && adminAddedRecordIds.has(record.id))
         );
+        const newAdminAddedRecordIds = new Set(adminAddedRecordIds);
+        adminRecordsForPersonnel.forEach(record => newAdminAddedRecordIds.delete(record.id));
         
         setGridData({ ...gridData, records: updatedRecords });
-        addToHistory(updatedRecords);
+        setAdminAddedRecordIds(newAdminAddedRecordIds);
+        addToHistory(updatedRecords, {
+            persistedPersonnelIds: [...persistedPersonnelIds],
+            removedBaseIds: new Set(removedBaseIds),
+            adminAddedRecordIds: newAdminAddedRecordIds
+        });
         
         const personnelData = personnel.find(p => p.id === personnelId);
-        alert(`شیفت‌های اضافه شده توسط ادمین برای ${personnelData?.name || 'پرسنل'} حذف شد.`);
+        alert(`شیفت‌های اضافه شده برای ${personnelData?.name || `${personnelData?.first_name || ''} ${personnelData?.last_name || ''}`.trim() || 'پرسنل'} حذف شد.`);
     };
     
     const handleQuickShiftForPersonnel = (personnelId: string) => {
@@ -279,8 +375,21 @@ const PerformanceMonitoringPage: React.FC = () => {
         };
         
         const updatedRecords = [...gridData.records, newRecord];
+        const newPersisted = persistedPersonnelIds.filter(id => id !== personnelId);
+        const newRemovedBaseIds = new Set(removedBaseIds);
+        newRemovedBaseIds.delete(newRecord.submitting_base_id);
+        const newAdminAddedRecordIds = new Set(adminAddedRecordIds);
+        newAdminAddedRecordIds.add(newRecord.id);
+        
         setGridData({ ...gridData, records: updatedRecords });
-        addToHistory(updatedRecords);
+        setPersistedPersonnelIds(newPersisted);
+        setRemovedBaseIds(newRemovedBaseIds);
+        setAdminAddedRecordIds(newAdminAddedRecordIds);
+        addToHistory(updatedRecords, {
+            persistedPersonnelIds: newPersisted,
+            removedBaseIds: newRemovedBaseIds,
+            adminAddedRecordIds: newAdminAddedRecordIds
+        });
         setIsShiftEditModalOpen(false);
     };
     
@@ -290,29 +399,28 @@ const PerformanceMonitoringPage: React.FC = () => {
             return;
         }
         
-        // Validate that we have user base info
-        if (!user?.base_id) {
-            alert('خطا: اطلاعات پایگاه کاربر یافت نشد');
-            return;
-        }
-        
         setIsLoading(true);
         try {
             // Ensure all records have proper IDs and structure
             const validRecords = gridData.records.map(record => ({
                 ...record,
                 id: record.id && record.id.length === 36 ? record.id : crypto.randomUUID(),
-                submitting_base_id: user.base_id,
+                submitting_base_id: record.submitting_base_id || record.base_id,
                 year_month: `${filters.year}-${filters.month}`
             }));
             
+            const recordBaseIds = Array.from(new Set(validRecords.map(record => record.submitting_base_id).filter((id): id is string => Boolean(id))));
+            const manualBaseIds = Array.from(removedBaseIds);
+            const submissionBaseIds = Array.from(new Set([...recordBaseIds, ...manualBaseIds]));
+
             const status: 'draft' | 'submitted' = final ? 'submitted' : 'draft';
             const success = await savePerformanceDataForMonth(
                 filters.year,
                 filters.month,
                 validRecords,
                 [], // totals - will be calculated from records
-                status
+                status,
+                submissionBaseIds
             );
             
             if (success) {
@@ -323,7 +431,7 @@ const PerformanceMonitoringPage: React.FC = () => {
                 // Refresh data to get updated state
                 await handleApplyFilter();
             } else {
-                alert('خطا در ذخیره اطلاعات در دیتابیس');
+                alert('خطا در ذخیره اطلاعات. لطفاً داده‌ها و پایگاه‌های ثبت‌شده را بررسی کنید.');
             }
         } catch (error) {
             console.error('Error saving performance data:', error);
@@ -554,14 +662,25 @@ const PerformanceMonitoringPage: React.FC = () => {
                                     return (
                                         <tr key={p.id} className="border-b hover:bg-gray-50">
                                             <td className="sticky right-0 bg-white hover:bg-gray-50 p-2 border-l text-right">
-                                                 {editMode === 'editing' ? (
-                                                     <label className="flex items-center px-2">
-                                                        <input type="checkbox" checked={selectedPersonnel.includes(p.id)} onChange={() => handleSelectPersonnel(p.id)} className="form-checkbox h-4 w-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500" />
-                                                        <span className="me-3 font-semibold text-gray-800">{p.first_name && p.last_name ? `${p.first_name} ${p.last_name}` : p.name}</span>
-                                                    </label>
-                                                 ) : (
-                                                     <span className="px-2 font-semibold text-gray-800">{p.first_name && p.last_name ? `${p.first_name} ${p.last_name}` : p.name}</span>
-                                                 )}
+                                                 <div className="flex flex-col gap-2 px-2">
+                                                     {editMode === 'editing' ? (
+                                                         <label className="flex items-center gap-2">
+                                                            <input type="checkbox" checked={selectedPersonnel.includes(p.id)} onChange={() => handleSelectPersonnel(p.id)} className="form-checkbox h-4 w-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500" />
+                                                            <span className="font-semibold text-gray-800">{p.first_name && p.last_name ? `${p.first_name} ${p.last_name}` : p.name}</span>
+                                                        </label>
+                                                     ) : (
+                                                         <span className="font-semibold text-gray-800">{p.first_name && p.last_name ? `${p.first_name} ${p.last_name}` : p.name}</span>
+                                                     )}
+                                                     {editMode === 'editing' && (
+                                                         <button
+                                                            onClick={() => handleQuickShiftForPersonnel(p.id)}
+                                                            className="text-xs bg-green-500 text-white px-2 py-1 rounded hover:bg-green-600 self-start"
+                                                            title="ثبت سریع شیفت"
+                                                        >
+                                                            🚀 ثبت سریع شیفت
+                                                        </button>
+                                                     )}
+                                                 </div>
                                             </td>
                                             {daysInMonth.map(day => {
                                                 const records = getRecordsForCell(p.id, day);
@@ -608,13 +727,6 @@ const PerformanceMonitoringPage: React.FC = () => {
                                                 <td className="p-1 border-l">
                                                     <div className="flex flex-col gap-1">
                                                         <button
-                                                            onClick={() => handleQuickShiftForPersonnel(p.id)}
-                                                            className="text-xs bg-green-500 text-white px-2 py-1 rounded hover:bg-green-600"
-                                                            title="ثبت سریع شیفت"
-                                                        >
-                                                            🚀 ثبت سریع شیفت
-                                                        </button>
-                                                        <button
                                                             onClick={() => handleDeletePersonnelRow(p.id)}
                                                             className="text-xs bg-red-500 text-white px-2 py-1 rounded hover:bg-red-600"
                                                             title="حذف ردیف پرسنل"
@@ -631,9 +743,9 @@ const PerformanceMonitoringPage: React.FC = () => {
                                                         <button
                                                             onClick={() => handleDeleteAdminAddedShifts(p.id)}
                                                             className="text-xs bg-yellow-500 text-white px-2 py-1 rounded hover:bg-yellow-600"
-                                                            title="حذف شیفت‌های ادمین"
+                                                            title="حذف شیفت‌های اضافه‌شده"
                                                         >
-                                                            🎯 حذف ادمین
+                                                            🧼 حذف شیفت‌های اضافه‌شده
                                                         </button>
                                                     </div>
                                                 </td>
@@ -708,30 +820,44 @@ const PerformanceMonitoringPage: React.FC = () => {
                         if (!gridData) return;
                         
                         const newRecords = [...gridData.records];
+                        const newRemovedBaseIds = new Set(removedBaseIds);
+                        const newAdminAddedRecordIds = new Set(adminAddedRecordIds);
                         
                         // Apply each assignment to each selected personnel
                         assignments.forEach(assignment => {
                             personnelIds.forEach(personnelId => {
                                 assignment.days.forEach(day => {
-                                    // Create the specified number of records for this assignment
                                     for (let count = 0; count < assignment.count; count++) {
+                                        const recordId = crypto.randomUUID();
+                                        const submittingBaseId = user?.base_id || assignment.baseId;
                                         const newRecord: PerformanceRecord = {
-                                            id: crypto.randomUUID(),
+                                            id: recordId,
                                             personnel_id: personnelId,
                                             day,
                                             shift_id: assignment.shiftId,
                                             base_id: assignment.baseId,
-                                            submitting_base_id: user?.base_id || assignment.baseId,
+                                            submitting_base_id: submittingBaseId,
                                             year_month: `${filters.year}-${filters.month}`
                                         };
                                         newRecords.push(newRecord);
+                                        newAdminAddedRecordIds.add(recordId);
+                                        newRemovedBaseIds.delete(submittingBaseId);
                                     }
                                 });
                             });
                         });
                         
+                        const updatedPersisted = persistedPersonnelIds.filter(id => !personnelIds.includes(id));
+                        
                         setGridData({ ...gridData, records: newRecords });
-                        addToHistory(newRecords);
+                        setPersistedPersonnelIds(updatedPersisted);
+                        setRemovedBaseIds(newRemovedBaseIds);
+                        setAdminAddedRecordIds(newAdminAddedRecordIds);
+                        addToHistory(newRecords, {
+                            persistedPersonnelIds: updatedPersisted,
+                            removedBaseIds: newRemovedBaseIds,
+                            adminAddedRecordIds: newAdminAddedRecordIds
+                        });
                         setIsGroupAssignModalOpen(false);
                         
                         alert(`تخصیص گروهی با موفقیت انجام شد. ${personnelIds.length} پرسنل، ${assignments.length} نوع شیفت`);
@@ -752,8 +878,26 @@ const PerformanceMonitoringPage: React.FC = () => {
                         if (!gridData) return;
                         
                         const newRecords = [...gridData.records, ...records];
+                        const newRemovedBaseIds = new Set(removedBaseIds);
+                        const newAdminAddedRecordIds = new Set(adminAddedRecordIds);
+                        const affectedPersonnelIds = Array.from(new Set(records.map(record => record.personnel_id)));
+                        records.forEach(record => {
+                            if (record.submitting_base_id) {
+                                newRemovedBaseIds.delete(record.submitting_base_id);
+                            }
+                            newAdminAddedRecordIds.add(record.id);
+                        });
+                        const updatedPersisted = persistedPersonnelIds.filter(id => !affectedPersonnelIds.includes(id));
+                        
                         setGridData({ ...gridData, records: newRecords });
-                        addToHistory(newRecords);
+                        setPersistedPersonnelIds(updatedPersisted);
+                        setRemovedBaseIds(newRemovedBaseIds);
+                        setAdminAddedRecordIds(newAdminAddedRecordIds);
+                        addToHistory(newRecords, {
+                            persistedPersonnelIds: updatedPersisted,
+                            removedBaseIds: newRemovedBaseIds,
+                            adminAddedRecordIds: newAdminAddedRecordIds
+                        });
                     }}
                 />
             )}
@@ -774,8 +918,26 @@ const PerformanceMonitoringPage: React.FC = () => {
                         if (!gridData) return;
                         
                         const newRecords = [...gridData.records, ...records];
+                        const newRemovedBaseIds = new Set(removedBaseIds);
+                        const newAdminAddedRecordIds = new Set(adminAddedRecordIds);
+                        const affectedPersonnelIds = Array.from(new Set(records.map(record => record.personnel_id)));
+                        records.forEach(record => {
+                            if (record.submitting_base_id) {
+                                newRemovedBaseIds.delete(record.submitting_base_id);
+                            }
+                            newAdminAddedRecordIds.add(record.id);
+                        });
+                        const updatedPersisted = persistedPersonnelIds.filter(id => !affectedPersonnelIds.includes(id));
+                        
                         setGridData({ ...gridData, records: newRecords });
-                        addToHistory(newRecords);
+                        setPersistedPersonnelIds(updatedPersisted);
+                        setRemovedBaseIds(newRemovedBaseIds);
+                        setAdminAddedRecordIds(newAdminAddedRecordIds);
+                        addToHistory(newRecords, {
+                            persistedPersonnelIds: updatedPersisted,
+                            removedBaseIds: newRemovedBaseIds,
+                            adminAddedRecordIds: newAdminAddedRecordIds
+                        });
                         setIsPersonnelQuickShiftModalOpen(false);
                         setSelectedPersonnelForQuickShift('');
                     }}

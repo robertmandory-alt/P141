@@ -356,64 +356,90 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         };
     };
 
-    const savePerformanceDataForMonth = async (year: string, month: string, records: PerformanceRecord[], totals: PerformanceTotals[], status: SubmissionStatus): Promise<boolean> => {
-        const myBaseId = user?.base_id;
-        if (!myBaseId) return false;
-        
+    const savePerformanceDataForMonth = async (
+        year: string,
+        month: string,
+        records: PerformanceRecord[],
+        totals: PerformanceTotals[],
+        status: SubmissionStatus,
+        submissionBaseIds?: string[]
+    ): Promise<boolean> => {
         const key = `${year}-${month}`;
 
-        try {
-            // 1. Delete old records for this base and month
-            const { error: deleteError } = await supabase
-                .from('performance_records')
-                .delete()
-                .match({ year_month: key, submitting_base_id: myBaseId });
-            
-            if (deleteError) {
-                console.error("Error deleting old records:", deleteError.message);
-                return false;
+        const normalizedRecords = records.map(record => {
+            const submittingBaseId = user?.base_id || record.submitting_base_id || record.base_id;
+            if (!submittingBaseId) {
+                throw new Error('شناسه پایگاه برای رکورد یافت نشد.');
             }
-            
-            // 2. Insert new records with proper IDs
-            const recordsWithIds = records.map(record => ({
+
+            return {
                 ...record,
                 id: record.id && record.id.length === 36 ? record.id : crypto.randomUUID(),
-                year_month: key,
-                submitting_base_id: myBaseId
-            }));
-            
-        if (records.length > 0) {
-                const { error: insertError } = await supabase
-                .from('performance_records')
-                    .insert(recordsWithIds);
-                
-                if (insertError) {
-                    console.error("Error inserting records:", insertError.message);
-                    alert('خطا در ذخیره رکوردها: ' + insertError.message);
-                return false; 
-                }
+                submitting_base_id: submittingBaseId,
+                year_month: key
+            };
+        });
+
+        const targetBaseIds = user?.base_id
+            ? [user.base_id]
+            : (submissionBaseIds && submissionBaseIds.length > 0
+                ? Array.from(new Set(submissionBaseIds))
+                : Array.from(new Set(normalizedRecords.map(record => record.submitting_base_id).filter((id): id is string => Boolean(id)))));
+
+        if (targetBaseIds.length === 0) {
+            console.error('هیچ پایگاهی برای ذخیره‌سازی مشخص نشده است.');
+            return false;
         }
 
-            // 3. Upsert submission status
-            const { error: upsertStatusError } = await supabase
-            .from('performance_submissions')
-            .upsert(
-                { year_month: key, base_id: myBaseId, status: status },
-                { onConflict: 'year_month,base_id' }
+        try {
+            const deleteResults = await Promise.all(
+                targetBaseIds.map(baseId =>
+                    supabase
+                        .from('performance_records')
+                        .delete()
+                        .match({ year_month: key, submitting_base_id: baseId })
+                )
             );
-            
-            if (upsertStatusError) {
-                console.error("Error upserting status:", upsertStatusError.message);
+
+            const deleteError = deleteResults.find(result => result.error)?.error;
+            if (deleteError) {
+                console.error('Error deleting old records:', deleteError.message);
                 return false;
             }
 
-            // 4. Save totals to localStorage (as it's UI state)
+            if (normalizedRecords.length > 0) {
+                const { error: insertError } = await supabase
+                    .from('performance_records')
+                    .insert(normalizedRecords);
+
+                if (insertError) {
+                    console.error('Error inserting records:', insertError.message);
+                    return false;
+                }
+            }
+
+            const submissionResults = await Promise.all(
+                targetBaseIds.map(baseId =>
+                    supabase
+                        .from('performance_submissions')
+                        .upsert(
+                            { year_month: key, base_id: baseId, status },
+                            { onConflict: 'year_month,base_id' }
+                        )
+                )
+            );
+
+            const submissionError = submissionResults.find(result => result.error)?.error;
+            if (submissionError) {
+                console.error('Error upserting status:', submissionError.message);
+                return false;
+            }
+
             localStorage.setItem(`totals-${key}`, JSON.stringify(totals));
 
             return true;
         } catch (error: any) {
-            console.error("Error saving performance data:", error.message);
-            alert('خطا در ذخیره اطلاعات: ' + error.message);
+            console.error('Error saving performance data:', error.message);
             return false;
         }
     };
